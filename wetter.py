@@ -53,6 +53,9 @@ WARNUNGEN = {1: "Sturm", 2: "Regen", 3: "Schnee", 4: "Glatteis", 5: "Gewitter"}
 WARNFARBEN = {1: "gelb", 2: "orange", 3: "rot"}
 WARN_STUNDEN = 24
 
+# Bis zu diesem (gerundeten) UV-Index bleibt er in der 4-Tage-Übersicht weg
+UV_EGAL = 2
+
 # WMO-Code -> (Text, Symbol)
 CODES = {
     0: ("Klar", "klar"), 1: ("Überwiegend klar", "heiter"),
@@ -400,7 +403,9 @@ def zeichne(daten):
              27, True)
         tropfen(x, 698, prozent(tag["precipitation_probability_max"][n]), 22)
         text(x, 725, menge(tag["precipitation_sum"][n]), 22)
-        text(x, 752, f"UV {uv(tag['uv_index_max'][n])}", 22)
+        uv_tag = tag["uv_index_max"][n]
+        if uv_tag is None or round(uv_tag) > UV_EGAL:
+            text(x, 752, f"UV {uv(uv_tag)}", 22)
 
     text(248, 788, f"Stand {jetzt:%H:%M} Uhr", 19)
     quelle = "Open-Meteo, GeoSphere" if warnungen else "Daten: Open-Meteo.com"
