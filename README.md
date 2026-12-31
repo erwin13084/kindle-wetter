@@ -12,4 +12,8 @@ Ort und Koordinaten stehen oben in `wetter.py`, die Zeiten in
 `.github/workflows/wetter.yml`.
 
 Wetterdaten: [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0).
+Pollendaten: CAMS (Copernicus) über Open-Meteo, Stufen nach MeteoSchweiz. Die
+Pollenzeile erscheint nur, wenn an dem Tag Pollen in der Luft sind.
+Wetterwarnungen: [GeoSphere Austria](https://warnungen.zamg.at) (ohne Hitze und
+Kälte), sichtbar, wenn sie gelten oder in den nächsten 24 Stunden beginnen.
 Schrift: Liberation Sans (SIL Open Font License, siehe `schrift/LICENSE`).
