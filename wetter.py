@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Erzeugt ein Wetterbild (600x800, Graustufen-PNG) für den Kindle 4.
+
+Aufruf: python3 wetter.py [ausgabe.png] [--daten wetter.json]
+"""
+import argparse
+import datetime as dt
+import json
+import math
+import os
+import time
+import urllib.parse
+import urllib.request
+
+from PIL import Image, ImageDraw, ImageFont
+
+# ---- Einstellungen ----
+ORT = "Wien 15"
+BREITE, LAENGE = 48.196, 16.335  # Gegend um das Amtshaus für den 15. Bezirk
+ZEITZONE = "Europe/Vienna"
+
+W, H = 600, 800
+RAND = 28
+SCHWARZ, DUNKEL, GRAU, WEISS = 0, 70, 110, 255
+
+# Liberation Sans, freie Schrift (SIL Open Font License, siehe schrift/LICENSE)
+ORDNER = os.path.dirname(os.path.abspath(__file__))
+SCHRIFTEN = {False: "LiberationSans-Regular.ttf", True: "LiberationSans-Bold.ttf"}
+
+# Die Fußzeile bleibt links frei, dort blendet der Kindle den Akkustand ein:
+#   eips -g 0 768 akku/<Prozent>.png
+# eips ignoriert auf dem Kindle 4 die x-Koordinate, der Rand steckt daher im Bild.
+AKKU_GROESSE = (RAND + 104, 26)
+
+TAGE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+MONATE = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli",
+          "August", "September", "Oktober", "November", "Dezember"]
+
+# WMO-Code -> (Text, Symbol)
+CODES = {
+    0: ("Klar", "klar"), 1: ("Überwiegend klar", "heiter"),
+    2: ("Teils bewölkt", "heiter"), 3: ("Bedeckt", "wolke"),
+    45: ("Nebel", "nebel"), 48: ("Reifnebel", "nebel"),
+    51: ("Leichter Niesel", "niesel"), 53: ("Nieselregen", "niesel"),
+    55: ("Starker Niesel", "regen"), 56: ("Gefrierender Niesel", "eisregen"),
+    57: ("Gefrierender Niesel", "eisregen"), 61: ("Leichter Regen", "niesel"),
+    63: ("Regen", "regen"), 65: ("Starker Regen", "regen"),
+    66: ("Eisregen", "eisregen"), 67: ("Starker Eisregen", "eisregen"),
+    71: ("Leichter Schnee", "schnee"), 73: ("Schneefall", "schnee"),
+    75: ("Starker Schnee", "schnee"), 77: ("Schneegriesel", "schnee"),
+    80: ("Leichte Schauer", "niesel"), 81: ("Regenschauer", "regen"),
+    82: ("Starke Schauer", "regen"), 85: ("Schneeschauer", "schnee"),
+    86: ("Starke Schneeschauer", "schnee"), 95: ("Gewitter", "gewitter"),
+    96: ("Gewitter mit Hagel", "gewitter"), 99: ("Gewitter mit Hagel", "gewitter"),
+}
+
+
+def lade_daten():
+    q = {
+        "latitude": BREITE, "longitude": LAENGE, "timezone": ZEITZONE, "forecast_days": 5,
+        "current": "temperature_2m,apparent_temperature,weather_code,"
+                   "wind_speed_10m,wind_direction_10m,is_day",
+        "hourly": "temperature_2m,precipitation_probability,weather_code,is_day",
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min,"
+                 "precipitation_probability_max,precipitation_sum,uv_index_max,sunrise,sunset",
+    }
+    url = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(q)
+    for versuch in range(4):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as r:
+                return json.load(r)
+        except OSError:
+            if versuch == 3:
+                raise
+            time.sleep(15 * (versuch + 1))
+
+
+def schrift(groesse, fett=False):
+    return ImageFont.truetype(os.path.join(ORDNER, "schrift", SCHRIFTEN[fett]), groesse)
+
+
+def grad(wert):
+    return f"{round(wert)}°".replace("-", "−")
+
+
+def prozent(wert):
+    return "–" if wert is None else f"{round(wert)} %"
+
+
+def menge(wert):
+    if wert is None:
+        return "– mm"
+    if wert < 0.05:
+        return "0 mm"
+    return (f"{wert:.1f}" if wert < 9.95 else f"{round(wert)}").replace(".", ",") + " mm"
+
+
+def uv(wert):
+    return "–" if wert is None else str(round(wert))
+
+
+def akkubild(stand):
+    """Kleines Akkusymbol mit Prozentwert; der Kindle blendet es selbst ein."""
+    im = Image.new("L", AKKU_GROESSE, WEISS)
+    d = ImageDraw.Draw(im)
+    d.rectangle([RAND, 5, RAND + 33, 20], outline=SCHWARZ, width=2)
+    d.rectangle([RAND + 34, 9, RAND + 36, 16], fill=SCHWARZ)
+    breite = round(27 * stand / 100)
+    if breite:
+        d.rectangle([RAND + 3, 8, RAND + 3 + breite, 17], fill=SCHWARZ)
+    d.text((RAND + 44, 20), f"{stand} %", font=schrift(19, True), fill=SCHWARZ, anchor="ls")
+    return im
+
+
+def symbol(bild, cx, cy, g, code, nacht=False):
+    """Zeichnet ein Wettersymbol, zentriert auf (cx, cy), Kantenlänge g."""
+    k = 4
+    n = g * k
+    art = CODES.get(code, ("", "wolke"))[1]
+    im = Image.new("L", (n, n), WEISS)
+    d = ImageDraw.Draw(im)
+    s = max(k * 2, round(n * 0.035))  # Strichstärke
+
+    def kreis(x, y, r, f):
+        d.ellipse([n * (x - r), n * (y - r), n * (x + r), n * (y + r)], fill=f)
+
+    def linie(x1, y1, x2, y2, f=SCHWARZ, b=s):
+        d.line([n * x1, n * y1, n * x2, n * y2], fill=f, width=b)
+        for x, y in ((x1, y1), (x2, y2)):
+            d.ellipse([n * x - b / 2, n * y - b / 2, n * x + b / 2, n * y + b / 2], fill=f)
+
+    def gestirn(x, y, r):
+        if nacht:
+            kreis(x, y, r * 1.25, SCHWARZ)
+            kreis(x + r * 0.6, y - r * 0.4, r * 1.05, WEISS)
+            return
+        for i in range(8):
+            a = i * math.pi / 4
+            linie(x + math.cos(a) * r * 1.45, y + math.sin(a) * r * 1.45,
+                  x + math.cos(a) * r * 1.95, y + math.sin(a) * r * 1.95)
+        kreis(x, y, r, SCHWARZ)
+        kreis(x, y, r - s / n, WEISS)
+
+    def wolke(dy=0.0, f=WEISS):
+        teile = [(0.30, 0.56, 0.15), (0.48, 0.43, 0.20), (0.70, 0.54, 0.17)]
+        for rand, farbe in ((s / n, SCHWARZ), (0, f)):
+            for x, y, r in teile:
+                kreis(x, y + dy, r + rand, farbe)
+            d.rounded_rectangle([n * (0.15 - rand), n * (0.56 + dy),
+                                 n * (0.87 + rand), n * (0.71 + dy + rand)],
+                                radius=n * (0.10 + rand), fill=farbe,
+                                corners=(False, False, True, True))
+
+    if art == "klar":
+        gestirn(0.5, 0.5, 0.21)
+    elif art == "heiter":
+        gestirn(*((0.74, 0.25, 0.15) if nacht else (0.66, 0.33, 0.14)))
+        wolke(0.10)
+    elif art == "wolke":
+        wolke(0.02, 215)
+    elif art == "nebel":
+        wolke(-0.14)
+        for i, (a, b) in enumerate(((0.16, 0.84), (0.26, 0.92), (0.12, 0.74))):
+            linie(a, 0.70 + i * 0.10, b, 0.70 + i * 0.10, DUNKEL)
+    else:
+        wolke(-0.14, 215)
+        if art in ("niesel", "regen", "eisregen"):
+            xs = (0.36, 0.62) if art == "niesel" else (0.28, 0.48, 0.68)
+            for i, x in enumerate(xs):
+                if art == "eisregen" and i == 1:
+                    kreis(x, 0.80, 0.045, SCHWARZ)
+                else:
+                    linie(x + 0.04, 0.70, x - 0.03, 0.88)
+        elif art == "schnee":
+            for x, y in ((0.30, 0.76), (0.50, 0.84), (0.70, 0.76)):
+                for i in range(3):
+                    a = i * math.pi / 3 + math.pi / 6
+                    dx, dy = math.cos(a) * 0.065, math.sin(a) * 0.065
+                    linie(x - dx, y - dy, x + dx, y + dy, b=max(k, round(s * 0.7)))
+        elif art == "gewitter":
+            d.polygon([(n * x, n * y) for x, y in
+                       ((0.54, 0.60), (0.36, 0.80), (0.48, 0.80), (0.42, 0.97),
+                        (0.64, 0.74), (0.52, 0.74), (0.60, 0.60))], fill=SCHWARZ)
+    im = im.resize((g, g), Image.LANCZOS)
+    bild.paste(im, (round(cx - g / 2), round(cy - g / 2)))
+
+
+def zeichne(daten):
+    akt, std, tag = daten["current"], daten["hourly"], daten["daily"]
+    jetzt = dt.datetime.fromisoformat(akt["time"])
+    bild = Image.new("L", (W, H), WEISS)
+    d = ImageDraw.Draw(bild)
+
+    def text(x, y, t, g, fett=False, f=SCHWARZ, anker="ms"):
+        d.text((x, y), t, font=schrift(g, fett), fill=f, anchor=anker)
+
+    def trenner(y):
+        d.line([RAND, y, W - RAND, y], fill=SCHWARZ, width=2)
+
+    def tropfen(x, y, t, g):
+        """Text mit Regentropfen davor, gemeinsam zentriert auf x."""
+        b = d.textlength(t, font=schrift(g))
+        r = g * 0.24
+        links = x - (b + 2 * r + 6) / 2
+        mx, my = links + r, y - r
+        d.ellipse([mx - r, my - r, mx + r, my + r], fill=SCHWARZ)
+        d.polygon([(mx, y - g * 0.86), (mx - r * 0.92, my - r * 0.35),
+                   (mx + r * 0.92, my - r * 0.35)], fill=SCHWARZ)
+        text(links + 2 * r + 6, y, t, g, anker="ls")
+
+    # Kopf
+    text(RAND, 48, ORT, 36, True, anker="ls")
+    text(W - RAND, 48, f"{TAGE[jetzt.weekday()]}, {jetzt.day}. {MONATE[jetzt.month - 1]}", 28,
+         anker="rs")
+    trenner(64)
+
+    # Aktuell
+    symbol(bild, 156, 166, 190, akt["weather_code"], not akt["is_day"])
+    text(420, 188, grad(akt["temperature_2m"]), 130, True)
+    text(420, 234, CODES.get(akt["weather_code"], ("Unbekannt", ""))[0], 28, True)
+    text(420, 266, f"gefühlt {grad(akt['apparent_temperature'])}", 25)
+
+    # Kennzahlen für heute
+    ab = next((i for i, t in enumerate(std["time"])
+               if dt.datetime.fromisoformat(t) > jetzt), 0)
+    richtung = ["N", "NO", "O", "SO", "S", "SW", "W", "NW"][
+        round(akt["wind_direction_10m"] / 45) % 8]
+    werte = [
+        ("Max / Min", f"{grad(tag['temperature_2m_max'][0])} / {grad(tag['temperature_2m_min'][0])}"),
+        ("Regen", menge(tag["precipitation_sum"][0])),
+        (f"Wind {richtung}", f"{round(akt['wind_speed_10m'])} km/h"),
+        ("UV", uv(tag["uv_index_max"][0])),
+        ("Sonne", f"{tag['sunrise'][0][11:]}–{tag['sunset'][0][11:]}"),
+    ]
+    trenner(284)
+    for x, (name, wert) in zip((78, 188, 298, 384, 498), werte):
+        text(x, 312, name, 21)
+        text(x, 342, wert, 24, True)
+    trenner(358)
+
+    # Nächste Stunden
+    breite = (W - 2 * RAND) / 6
+    for n in range(6):
+        i = ab + n * 3
+        x = RAND + breite * (n + 0.5)
+        text(x, 387, f"{std['time'][i][11:13]} Uhr", 22)
+        symbol(bild, x, 422, 60, std["weather_code"][i], not std["is_day"][i])
+        text(x, 478, grad(std["temperature_2m"][i]), 28, True)
+        tropfen(x, 506, prozent(std["precipitation_probability"][i]), 22)
+    trenner(522)
+
+    # Nächste Tage
+    breite = (W - 2 * RAND) / 4
+    for n in range(1, 5):
+        x = RAND + breite * (n - 0.5)
+        if n > 1:
+            xl = RAND + breite * (n - 1)
+            d.line([xl, 536, xl, 752], fill=GRAU, width=1)
+        text(x, 554, TAGE[dt.date.fromisoformat(tag["time"][n]).weekday()], 27, True)
+        symbol(bild, x, 602, 84, tag["weather_code"][n])
+        text(x, 670, f"{grad(tag['temperature_2m_max'][n])} / {grad(tag['temperature_2m_min'][n])}",
+             27, True)
+        tropfen(x, 698, prozent(tag["precipitation_probability_max"][n]), 22)
+        text(x, 725, menge(tag["precipitation_sum"][n]), 22)
+        text(x, 752, f"UV {uv(tag['uv_index_max'][n])}", 22)
+
+    text(248, 788, f"Stand {jetzt:%H:%M} Uhr", 19)
+    text(W - RAND, 788, "Daten: Open-Meteo.com", 19, anker="rs")
+    return bild
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("ausgabe", nargs="?", default="wetter.png")
+    p.add_argument("--daten", help="gespeicherte JSON-Datei statt Abruf")
+    p.add_argument("--akkubilder", metavar="ORDNER", help="Akkusymbole 0-100 erzeugen")
+    a = p.parse_args()
+    if a.akkubilder:
+        os.makedirs(a.akkubilder, exist_ok=True)
+        for stand in range(101):
+            akkubild(stand).save(os.path.join(a.akkubilder, f"{stand}.png"), optimize=True)
+        return
+    if a.daten:
+        with open(a.daten, encoding="utf-8") as f:
+            daten = json.load(f)
+    else:
+        daten = lade_daten()
+    zeichne(daten).save(a.ausgabe, optimize=True)
+
+
+if __name__ == "__main__":
+    main()

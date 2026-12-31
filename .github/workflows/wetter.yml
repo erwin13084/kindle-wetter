@@ -1,0 +1,59 @@
+name: Wetterbild
+
+on:
+  schedule:
+    # Je 20 Minuten bevor der Kindle das Bild holt:
+    # 6, 7, 8, 9, 11, 13, 15, 17, 19 und 21 Uhr (Wiener Zeit)
+    - cron: "40 5-8,10,12,14,16,18,20 * * *"
+      timezone: "Europe/Vienna"
+  workflow_dispatch: # Start von Hand über den Knopf "Run workflow"
+
+permissions:
+  contents: write # nötig, um das Bild im Branch "bild" abzulegen
+
+concurrency:
+  group: wetterbild
+
+jobs:
+  bild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+
+      - name: Bild erzeugen
+        run: |
+          mkdir -p "$RUNNER_TEMP/bild"
+          python wetter.py "$RUNNER_TEMP/bild/wetter.png"
+
+      # Der Branch "bild" enthält immer nur das neueste Bild, ohne Verlauf.
+      - name: Bild veröffentlichen
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/bild"
+          git init -q -b bild
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add wetter.png
+          git commit -q -m "Wetterbild"
+          git push -q --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" bild
+
+      # GitHub schaltet Zeitpläne in öffentlichen Repositories nach 60 Tagen
+      # ohne Aktivität ab. Ein kleiner Commit alle 40 Tage verhindert das.
+      - name: Zeitplan aktiv halten
+        if: github.event_name == 'schedule'
+        run: |
+          alter=$(( ( $(date +%s) - $(git log -1 --format=%ct) ) / 86400 ))
+          if [ "$alter" -ge 40 ]; then
+            date +%F > .aktiv
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .aktiv
+            git commit -q -m "Zeitplan aktiv halten"
+            git push -q
+          fi
