@@ -2,9 +2,10 @@ name: Wetterbild
 
 on:
   schedule:
-    # Je 20 Minuten bevor der Kindle das Bild holt:
-    # 6, 7, 8, 9, 11, 13, 15, 17, 19 und 21 Uhr (Wiener Zeit)
-    - cron: "40 5-8,10,12,14,16,18,20 * * *"
+    # Alle 30 Minuten von 4:10 bis 20:40 Uhr (Wiener Zeit). GitHub startet
+    # geplante Läufe oft verspätet, darum öfter, als der Kindle das Bild holt
+    # (6, 7, 8, 9, 11, 13, 15, 17, 19 und 21 Uhr).
+    - cron: "10,40 4-20 * * *"
       timezone: "Europe/Vienna"
   workflow_dispatch: # Start von Hand über den Knopf "Run workflow"
 
